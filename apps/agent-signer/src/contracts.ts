@@ -40,7 +40,7 @@ export type SignerContracts = {
 };
 
 export const SIGNER_CONTRACTS: Readonly<Record<number, SignerContracts>> = {
-  // Arbitrum Sepolia (testnet, demo-staging).
+  // Arbitrum Sepolia (testnet: demo, and demo-staging up to 0.2.1).
   421614: {
     usdc: '0x3253a335e7bffb4790aa4c25c4250d206e9b9773',
     weth: '0x980b62da83eff3d4576c647993b0c1d7faf17c73',

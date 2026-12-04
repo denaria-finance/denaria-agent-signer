@@ -28,7 +28,7 @@ export const KEYCHAIN_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set([
 export const USAGE = [
   'Usage: denaria-agent-signer --env testnet|mainnet [--store keychain|file] [--name "<Agent name>"]',
   '',
-  '  --env testnet   Denaria demo-staging on Arbitrum Sepolia (test funds)',
+  '  --env testnet   Denaria demo on Arbitrum Sepolia (test funds)',
   '  --env mainnet   Denaria on Arbitrum One (real funds)',
   '  --store         where the key is kept: keychain (the default: the macOS Keychain,',
   '                  the Linux Secret Service through secret-tool, Windows DPAPI) or file',

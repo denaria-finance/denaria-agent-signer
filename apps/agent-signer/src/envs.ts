@@ -1,5 +1,5 @@
 /** Kept equal to `package.json` by `test/envs.test.ts`. */
-export const SIGNER_VERSION = '0.2.1';
+export const SIGNER_VERSION = '0.2.2';
 
 export const SIGNER_NAME = 'denaria-agent-signer';
 
@@ -22,10 +22,12 @@ export type SignerTarget = {
  * does not carry; `test/envs.test.ts` keeps it equal.
  */
 export const SIGNER_TARGETS: Readonly<Record<SignerTargetName, SignerTarget>> = {
+  // The public testnet since 0.2.2 (ADR-0071 §4): one target per chain, the
+  // public Env, as on mainnet. 0.2.1 and earlier keep serving demo-staging.
   testnet: {
-    env: 'demo-staging',
-    pwaOrigin: 'https://pwa-demo-staging.denaria.finance',
-    apiBaseUrl: 'https://api.demo-staging.denaria.finance',
+    env: 'demo',
+    pwaOrigin: 'https://demo.denaria.finance',
+    apiBaseUrl: 'https://api.demo.denaria.finance',
     chainId: 421614,
   },
   mainnet: {
