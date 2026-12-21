@@ -350,10 +350,10 @@ const orderKeyField = z
  * increase that opens or adds to a position when the price reaches its
  * trigger, with the open's inputs (collateral × leverage is the size). The
  * acceptable price is the trigger moved against the order by the slippage, at
- * most the user's setting. `replacesOrderKey` moves a pending one: a cancel
- * and a new order in one operation (policy v4 refuses `updateOrder` for an
- * agent), so the new one passes every cap again. Never dated: GMX's
- * `validFromTime` is always 0.
+ * most the user's setting. `replacesOrderKey` moves a pending one in place:
+ * GMX's delayed `updateOrder` of its size and trigger (policy v7, ADR-0074
+ * §7), so its collateral and order type stay; another one is refused (cancel,
+ * then place a new one). Never dated: GMX's `validFromTime` is always 0.
  */
 export const agentPlaceLimitOrderInputSchema = z
   .object({
@@ -375,7 +375,7 @@ export const agentPlaceLimitOrderInputSchema = z
     replacesOrderKey: orderKeyField
       .optional()
       .describe(
-        'To move a pending limit or stop open of this market and side: its orderKey (denaria_get_open_orders). It is cancelled and the new one placed in the same operation.',
+        "To move a pending limit or stop open of this market and side: its orderKey (denaria_get_open_orders). GMX moves it in place to the new trigger and size a few seconds later; its collateral and order type stay, so send the same collateralUsd and orderType (to change them, cancel it with denaria_cancel_order, then place a new one).",
       ),
     clientIntentId: clientIntentIdField,
   })
@@ -486,7 +486,7 @@ export const denariaSetTpSl = {
   name: 'denaria_set_tpsl',
   title: "Set or move a Denaria position's take profit and stop loss",
   description:
-    'Set the take profit and/or the stop loss of a GMX position of the account, signed by this Signer within the Grant: each closes the whole position when the price reaches it. One that already exists is moved to the new price. To remove one, cancel its orderKey with denaria_cancel_order. Tell the user the summary: the orders wait for their price (submitted), they are not executed yet.',
+    'Set the take profit and/or the stop loss of a GMX position of the account, signed by this Signer within the Grant: each closes the whole position when the price reaches it. One that already exists is moved to the new price: GMX applies the move a few seconds later, until then the old price holds. To remove one, cancel its orderKey with denaria_cancel_order. Tell the user the summary: the orders wait for their price (submitted), they are not executed yet.',
   input: agentSetTpSlInputSchema,
   output: agentOperationSchema,
   annotations: EXECUTES,
@@ -497,7 +497,7 @@ export const denariaPlaceLimitOrder = {
   name: 'denaria_place_limit_order',
   title: 'Place a Denaria limit or stop order to open or add to a position',
   description:
-    'Place a GMX limit or stop order that opens (or adds to) a position with USDC collateral when the price reaches its trigger, signed by this Signer within the Grant: a limit to enter at a better price than now, a stop to follow a breakout. Use a market order (denaria_create_position) to trade now. Needs the Grant setting "Pending limit and stop orders": without it, it is refused before anything is signed and the user turns it on by renewing the agent in the Denaria app (Renew). The size and leverage caps and the markets of the Grant apply as for denaria_create_position. To move one, send its orderKey as replacesOrderKey: it is cancelled and the new one placed in one operation; to remove one, denaria_cancel_order. Tell the user that it waits for its price and may execute after this conversation, after the Grant expires, or after a revoke unless the revoke cancels it (a revoke in the Denaria app cancels the agent\'s pending limit and stop orders that Denaria finds; tell the user to check Orders afterwards).',
+    'Place a GMX limit or stop order that opens (or adds to) a position with USDC collateral when the price reaches its trigger, signed by this Signer within the Grant: a limit to enter at a better price than now, a stop to follow a breakout. Use a market order (denaria_create_position) to trade now. Needs the Grant setting "Pending limit and stop orders": without it, it is refused before anything is signed and the user turns it on by renewing the agent in the Denaria app (Renew). The size and leverage caps and the markets of the Grant apply as for denaria_create_position. To move one, send its orderKey as replacesOrderKey with the same collateral and order type: GMX moves its trigger and size in place a few seconds later; to change its collateral or type, or to remove it, denaria_cancel_order. Tell the user that it waits for its price and may execute after this conversation, after the Grant expires, or after a revoke unless the revoke cancels it (a revoke in the Denaria app cancels the agent\'s pending limit and stop orders that Denaria finds; tell the user to check Orders afterwards).',
   input: agentPlaceLimitOrderInputSchema,
   output: agentOperationSchema,
   annotations: EXECUTES,
@@ -508,7 +508,7 @@ export const denariaCancelOrder = {
   name: 'denaria_cancel_order',
   title: 'Cancel a Denaria order',
   description:
-    "Cancel one pending or frozen GMX order of the account by its orderKey (denaria_get_open_orders, or a take profit or stop loss in denaria_get_positions), signed by this Signer: a limit open gives its collateral back, a take profit or stop loss stops protecting the position. The orders are the account's, so ask before cancelling what you did not place.",
+    "Cancel one pending or frozen GMX order of the account by its orderKey (denaria_get_open_orders, or a take profit or stop loss in denaria_get_positions), signed by this Signer: a limit open gives its collateral back, a take profit or stop loss stops protecting the position. GMX completes a cancel of a limit, stop, take profit or stop loss a few seconds after it is sent; until then the order can still execute. The orders are the account's, so ask before cancelling what you did not place.",
   input: agentCancelOrderInputSchema,
   output: agentOperationSchema,
   annotations: EXECUTES,

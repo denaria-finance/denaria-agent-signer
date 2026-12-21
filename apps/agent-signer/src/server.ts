@@ -1663,7 +1663,7 @@ export function createSignerServer(options: {
         grant ??= await grantToCheck(key);
         let hash: `0x${string}`;
         try {
-          const contracts = SIGNER_CONTRACTS[target.chainId];
+          const contracts = SIGNER_CONTRACTS[target.env];
           if (contracts === undefined) {
             throw new SignRefusal(`this Signer knows no contracts on chain ${target.chainId}`);
           }

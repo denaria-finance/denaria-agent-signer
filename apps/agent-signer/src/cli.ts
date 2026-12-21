@@ -1,6 +1,6 @@
 import { AGENT_LABEL_MAX_LENGTH } from '@denaria/agent-schemas';
 import { agentNameSchema } from './client-label.js';
-import type { SignerTargetName } from './envs.js';
+import { SIGNER_TARGET_NAMES, type SignerTargetName } from './envs.js';
 import { hasSystemKeyStore } from './store/system.js';
 
 export type StoreKind = 'keychain' | 'file';
@@ -30,6 +30,8 @@ export const USAGE = [
   '',
   '  --env testnet   Denaria demo on Arbitrum Sepolia (test funds)',
   '  --env mainnet   Denaria on Arbitrum One (real funds)',
+  '  --env demo-staging | mainnet-staging',
+  "                  the Denaria team's staging of each (testnet, real funds)",
   '  --store         where the key is kept: keychain (the default: the macOS Keychain,',
   '                  the Linux Secret Service through secret-tool, Windows DPAPI) or file',
   '                  (encrypted with DENARIA_SIGNER_PASSPHRASE: servers, containers, CI)',
@@ -63,8 +65,10 @@ export function parseCliArgs(argv: readonly string[], platform: NodeJS.Platform)
   if (values.env === undefined) {
     return refuse('The Denaria Agent Signer needs --env testnet|mainnet to start.');
   }
-  if (values.env !== 'testnet' && values.env !== 'mainnet') {
-    return refuse(`--env must be testnet or mainnet, not ${values.env.slice(0, 64)}.`);
+  if (!(SIGNER_TARGET_NAMES as readonly string[]).includes(values.env)) {
+    return refuse(
+      `--env must be testnet, mainnet, demo-staging or mainnet-staging, not ${values.env.slice(0, 64)}.`,
+    );
   }
 
   // The system's own keyring wherever there is one (Q57); a host without it
@@ -89,5 +93,6 @@ export function parseCliArgs(argv: readonly string[], platform: NodeJS.Platform)
     }
     agentName = parsed.data;
   }
-  return { ok: true, command: 'serve', target: values.env, store, name: agentName };
+  const target = values.env as SignerTargetName;
+  return { ok: true, command: 'serve', target, store, name: agentName };
 }

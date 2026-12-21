@@ -190,6 +190,7 @@ export const agentPositionSchema = z
     ...marketIdentityShape,
     side: z.enum(['long', 'short']),
     sizeUsd: usdNumberSchema.min(0),
+    /** The pool's collateral the position holds: USDC, or USDG on a USDG pool, counted 1:1. */
     collateralUsd: usdNumberSchema.min(0),
     /** GMX's leverage of the position, e.g. 3 for 3x. */
     leverage: z.number().min(0).nullable(),
@@ -238,7 +239,8 @@ export const agentOrderSchema = z
     /** `frozen`: GMX could not execute it and keeps it until it is cancelled or updated. */
     status: z.enum(['pending', 'frozen']),
     sizeUsd: usdNumberSchema.min(0),
-    /** USDC the order carries (an open's collateral). */
+    /** Collateral the order carries: USDC on an open (a USDG pool swaps it to
+     *  USDG), the pool's collateral on a decrease, USDG counted 1:1. */
     collateralUsd: usdNumberSchema.min(0),
     /** Null for a market order. */
     triggerPriceUsd: usdNumberSchema.positive().nullable(),
@@ -261,7 +263,7 @@ export const agentBalancesSchema = z
     ...accountAnswerShape,
     usdc: z
       .object({
-        /** USDC held by the smart account, the collateral token of every GMX market here. */
+        /** USDC held by the smart account, what every GMX order pays in. USDG is not counted. */
         balance: usdNumberSchema.min(0),
         /** Kept back for closing positions (the user's Trading setting); 0 when off. */
         closeReserve: usdNumberSchema.min(0),

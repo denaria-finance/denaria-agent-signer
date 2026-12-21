@@ -1,9 +1,17 @@
 /** Kept equal to `package.json` by `test/envs.test.ts`. */
-export const SIGNER_VERSION = '0.2.2';
+export const SIGNER_VERSION = '0.3.0';
 
 export const SIGNER_NAME = 'denaria-agent-signer';
 
-export type SignerTargetName = 'testnet' | 'mainnet';
+/** `--env`: the two public Envs and, since 0.3.0, the team's two staging Envs. */
+export type SignerTargetName = 'testnet' | 'demo-staging' | 'mainnet-staging' | 'mainnet';
+
+export const SIGNER_TARGET_NAMES: readonly SignerTargetName[] = [
+  'testnet',
+  'demo-staging',
+  'mainnet-staging',
+  'mainnet',
+];
 
 export type SignerTarget = {
   /** The Denaria Env this target talks to. */
@@ -17,18 +25,32 @@ export type SignerTarget = {
 };
 
 /**
- * The two Envs the Signer serves (agent-trading Stage 2 Q56), chosen once at
- * install with `--env`. A copy of `@denaria/config`, which the single file
- * does not carry; `test/envs.test.ts` keeps it equal.
+ * The Envs the Signer serves (agent-trading Stage 2 Q56), chosen once at
+ * install with `--env`: the public testnet (`testnet`, demo, since 0.2.2,
+ * ADR-0071 §4) and mainnet, and since 0.3.0 the team's staging Envs, to try
+ * an agent before a release (demo-staging on Arbitrum Sepolia, mainnet-staging
+ * on Arbitrum One; their Agents access is an allowlist). A key's slot is its
+ * Env name, so each Env keeps its own keys. A copy of `@denaria/config`, which
+ * the single file does not carry; `test/envs.test.ts` keeps it equal.
  */
 export const SIGNER_TARGETS: Readonly<Record<SignerTargetName, SignerTarget>> = {
-  // The public testnet since 0.2.2 (ADR-0071 §4): one target per chain, the
-  // public Env, as on mainnet. 0.2.1 and earlier keep serving demo-staging.
   testnet: {
     env: 'demo',
     pwaOrigin: 'https://demo.denaria.finance',
     apiBaseUrl: 'https://api.demo.denaria.finance',
     chainId: 421614,
+  },
+  'demo-staging': {
+    env: 'demo-staging',
+    pwaOrigin: 'https://pwa-demo-staging.denaria.finance',
+    apiBaseUrl: 'https://api.demo-staging.denaria.finance',
+    chainId: 421614,
+  },
+  'mainnet-staging': {
+    env: 'mainnet-staging',
+    pwaOrigin: 'https://staging.denaria.app',
+    apiBaseUrl: 'https://api.mainnet-staging.denaria.finance',
+    chainId: 42161,
   },
   mainnet: {
     env: 'mainnet',

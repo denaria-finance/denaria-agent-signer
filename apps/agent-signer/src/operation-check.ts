@@ -38,12 +38,16 @@ import { SignerError } from './errors.js';
  *   in the market the request named and on its side, and an open's size is at
  *   most collateral × leverage; a cancel cancels the order it names;
  * - a TP or SL at the price asked for it (ticket 25, grill Q108), read like a
- *   limit's trigger below;
+ *   limit's trigger below, set by a new order or (policy v7, ADR-0074 §7) one
+ *   that exists moved by GMX's `updateOrder` on the OrderChangeRouter;
  * - a limit or stop increase only from `denaria_place_limit_order` (ticket
  *   19), on a Grant with "Pending limit and stop orders", of the type asked,
  *   at the trigger asked (read with the index token's decimals the API
- *   states), at most collateral × leverage, cancelling only the order it
- *   replaces;
+ *   states), at most collateral × leverage; a move is one `updateOrder` of
+ *   exactly the order it replaces, at that trigger and within that size;
+ * - a cancel or a move only on the chain's GMX OrderChangeRouter (Signer
+ *   0.3.0; a cancel on the ExchangeRouter is still read as one), never
+ *   dated;
  * - what policy v5 refuses (tickets 18b and 29, ADR-0063 §2–§3, ADR-0065): an
  *   allowance to a spender the Grant does not pin, more than one ETH wrap, an
  *   order dated or with a swap path other than the one hop through the
@@ -55,7 +59,9 @@ import { SignerError } from './errors.js';
  *
  * Not checked (the chosen scope, ADR-0062 §13): amounts other than the size
  * and the triggers, a TP/SL's size (a decrease closes at most the position)
- * and its side of the market price, the acceptable price, and gas and
+ * and its side of the market price, which order a TP/SL move names (the
+ * Signer reads no orders: its trigger is held to the price asked), the
+ * acceptable price, and gas and
  * paymaster fields, which the on-chain policy bounds. A second signature after a relay fault may only
  * change gas and paymaster fields of the first UserOp, whose check holds for
  * it: the API's retry step states no market.
@@ -104,6 +110,10 @@ export const SELECTORS = {
   ),
   setTraderReferralCodeByUser: toFunctionSelector('setTraderReferralCodeByUser(bytes32)'),
   cancelOrder: toFunctionSelector('cancelOrder(bytes32)'),
+  /** GMX's OrderChangeRouter `updateOrder` (v2.2.1's shape, 0xe7ce88c3). */
+  updateOrder: toFunctionSelector(
+    'updateOrder(bytes32,uint256,uint256,uint256,uint256,uint256,uint8,bool)',
+  ),
   claimFundingFees: toFunctionSelector('claimFundingFees(address[],address[],address)'),
 } as const;
 
@@ -125,6 +135,9 @@ const CREATE_ORDER_ABI = parseAbi([
   'function createOrder(CreateOrderParams params) payable returns (bytes32)',
 ]);
 const CANCEL_ORDER_ABI = parseAbi(['function cancelOrder(bytes32 key)']);
+const UPDATE_ORDER_ABI = parseAbi([
+  'function updateOrder(bytes32 key, uint256 sizeDeltaUsd, uint256 acceptablePrice, uint256 triggerPrice, uint256 minOutputAmount, uint256 validFromTime, uint8 decreasePositionSwapType, bool autoCancel)',
+]);
 const TRANSFER_ABI = parseAbi(['function transfer(address to, uint256 amount)']);
 const APPROVE_ABI = parseAbi(['function approve(address spender, uint256 amount)']);
 
@@ -163,6 +176,7 @@ type Leg =
   | 'gmx-send-tokens'
   | 'gmx-create-order'
   | 'gmx-cancel-order'
+  | 'gmx-update-order'
   | 'gmx-claim-funding-fees'
   | 'gmx-referral-code-sync';
 
@@ -189,11 +203,11 @@ function legsOf(request: ToolRequest): readonly Leg[] {
     case 'adjust_margin':
       return [...ORDER_FUNDING, 'gmx-create-order'];
     case 'set_tpsl':
-      // A TP or SL the position has is moved by a cancel and a new order.
-      return [...ORDER_FUNDING, 'gmx-cancel-order', 'gmx-create-order'];
+      // A TP or SL the position has is moved in place (policy v7).
+      return [...ORDER_FUNDING, 'gmx-update-order', 'gmx-create-order'];
     case 'place_limit_order':
-      // The open's batch with a trigger; a move cancels the order it replaces.
-      return [...ORDER_FUNDING, 'gmx-cancel-order', 'gmx-create-order'];
+      // The open's batch with a trigger; a move updates the order it replaces.
+      return [...ORDER_FUNDING, 'gmx-update-order', 'gmx-create-order'];
     case 'cancel_order':
       return ['service-fee', 'gmx-cancel-order'];
     case 'claim_funding':
@@ -224,7 +238,9 @@ function legOf(contracts: SignerContracts, to: string, selector: string): Leg | 
   if (is(contracts.swapRouter02, SELECTORS.exactOutputSingle)) return 'keeper-fee-swap';
   if (is(contracts.gmx.exchangeRouter, SELECTORS.sendTokens)) return 'gmx-send-tokens';
   if (is(contracts.gmx.exchangeRouter, SELECTORS.createOrder)) return 'gmx-create-order';
+  if (is(contracts.gmx.orderChangeRouter, SELECTORS.cancelOrder)) return 'gmx-cancel-order';
   if (is(contracts.gmx.exchangeRouter, SELECTORS.cancelOrder)) return 'gmx-cancel-order';
+  if (is(contracts.gmx.orderChangeRouter, SELECTORS.updateOrder)) return 'gmx-update-order';
   if (is(contracts.gmx.exchangeRouter, SELECTORS.claimFundingFees)) {
     return 'gmx-claim-funding-fees';
   }
@@ -276,6 +292,26 @@ function decoded<T>(decode: () => T): T {
     return decode();
   } catch {
     throw new SignRefusal('a call of it does not decode');
+  }
+}
+
+/** A move: GMX's `updateOrder` on the OrderChangeRouter (policy v7). */
+type Update = {
+  key: Hex;
+  sizeDeltaUsd: bigint;
+  triggerPrice: bigint;
+  validFromTime: bigint;
+};
+
+function updateOf(data: Hex): Update {
+  try {
+    const [key, sizeDeltaUsd, , triggerPrice, , validFromTime] = decodeFunctionData({
+      abi: UPDATE_ORDER_ABI,
+      data,
+    }).args;
+    return { key, sizeDeltaUsd, triggerPrice, validFromTime };
+  } catch {
+    throw new SignRefusal('a GMX updateOrder of it does not decode');
   }
 }
 
@@ -355,10 +391,21 @@ function checkOrders(
   request: ToolRequest,
   orders: readonly Order[],
   cancels: readonly Hex[],
+  updates: readonly Update[],
   step: SignStep,
   grant: GrantToCheck,
 ): void {
   const tool = TOOL_WORDS[request.action];
+  for (const update of updates) {
+    if (update.validFromTime !== 0n) {
+      throw new SignRefusal(`it dates the move of order ${update.key} (validFromTime)`);
+    }
+  }
+  const noUpdates = () => {
+    if (updates.length > 0) {
+      throw new SignRefusal(`${tool} moves no order, but it moves ${updates.length}`);
+    }
+  };
   const expectKinds = (kinds: readonly number[]) => {
     const got = orders.map((o) => o.orderType).sort();
     const want = [...kinds].sort();
@@ -388,6 +435,7 @@ function checkOrders(
   switch (request.action) {
     case 'create_position': {
       const { input } = request;
+      noUpdates();
       expectKinds([ORDER_TYPES.MarketIncrease]);
       inMarket(input);
       const asked = sizeAsked(input);
@@ -398,11 +446,13 @@ function checkOrders(
       return;
     }
     case 'close_position':
+      noUpdates();
       expectKinds([ORDER_TYPES.MarketDecrease]);
       inMarket(request.input);
       return;
     case 'adjust_margin': {
       const { input } = request;
+      noUpdates();
       if (input.change === 'remove' && !grant.marginWithdrawalAllowed) {
         throw new SignRefusal(
           `removing margin needs the Grant setting "${MARGIN_WITHDRAWAL}", which is off`,
@@ -419,26 +469,70 @@ function checkOrders(
     }
     case 'set_tpsl': {
       const { input } = request;
-      const kinds = [
-        ...(input.takeProfitPriceUsd !== undefined ? [ORDER_TYPES.LimitDecrease] : []),
-        ...(input.stopLossPriceUsd !== undefined ? [ORDER_TYPES.StopLossDecrease] : []),
+      const asked = [
+        ...(input.takeProfitPriceUsd !== undefined
+          ? [
+              {
+                kind: ORDER_TYPES.LimitDecrease,
+                price: input.takeProfitPriceUsd,
+                what: 'take profit',
+              },
+            ]
+          : []),
+        ...(input.stopLossPriceUsd !== undefined
+          ? [
+              {
+                kind: ORDER_TYPES.StopLossDecrease,
+                price: input.stopLossPriceUsd,
+                what: 'stop loss',
+              },
+            ]
+          : []),
       ];
-      expectKinds(kinds);
-      inMarket(input);
-      // At most one order moved per TP or SL set; which ones the API reads.
-      if (cancels.length > kinds.length) {
-        throw new SignRefusal(`it cancels ${cancels.length} orders to set ${kinds.length}`);
-      }
-      // The kinds matched the prices asked, so each order has its price.
-      for (const order of orders) {
-        const takeProfit = order.orderType === ORDER_TYPES.LimitDecrease;
-        const asked = takeProfit ? input.takeProfitPriceUsd : input.stopLossPriceUsd;
-        checkTrigger(
-          order,
-          asked as string,
-          step.market,
-          takeProfit ? "its take profit's trigger" : "its stop loss's trigger",
+      if (cancels.length > 0) {
+        throw new SignRefusal(
+          `it cancels ${countOf(cancels.length, 'order')}: a TP/SL is moved in place`,
         );
+      }
+      inMarket(input);
+      if (updates.length === 0) {
+        // Every TP or SL set anew: the orders are exactly the kinds asked.
+        expectKinds(asked.map((a) => a.kind));
+        for (const order of orders) {
+          const one = asked.find((a) => a.kind === order.orderType);
+          checkTrigger(order, one?.price as string, step.market, `its ${one?.what}'s trigger`);
+        }
+        return;
+      }
+      // Each TP or SL asked: one new order of its kind, or one move. A new
+      // order names its kind; a move does not (GMX's update has no type), so
+      // a move is held to the price of a TP or SL asked and not set anew.
+      const unset = [...asked];
+      for (const order of orders) {
+        const index = unset.findIndex((a) => a.kind === order.orderType);
+        if (index === -1) {
+          throw new SignRefusal(
+            `${tool} places ${ORDER_TYPE_NAMES[order.orderType] ?? `order type ${order.orderType}`}, which was not asked`,
+          );
+        }
+        const [one] = unset.splice(index, 1);
+        checkTrigger(order, one?.price as string, step.market, `its ${one?.what}'s trigger`);
+      }
+      if (updates.length !== unset.length) {
+        throw new SignRefusal(
+          `it sets ${orders.length} and moves ${updates.length} orders for ${asked.length} asked`,
+        );
+      }
+      for (const update of updates) {
+        const index = unset.findIndex((a) =>
+          triggerMatches(update.triggerPrice, a.price, step.market),
+        );
+        if (index === -1) {
+          throw new SignRefusal(
+            `it moves order ${update.key} to a trigger that is not a take profit or stop loss price asked`,
+          );
+        }
+        unset.splice(index, 1);
       }
       return;
     }
@@ -449,22 +543,52 @@ function checkOrders(
           `a limit or stop order needs the Grant setting "${PENDING_INCREASE_ORDERS}", which is off: the user turns it on by renewing the agent in the Denaria app (Renew)`,
         );
       }
+      if (cancels.length > 0) {
+        throw new SignRefusal(
+          `it cancels ${countOf(cancels.length, 'order')}: a limit or stop order cancels none, a move updates in place`,
+        );
+      }
+      const asked = sizeAsked(input);
+      if (input.replacesOrderKey !== undefined) {
+        // A move: exactly one update of the order it replaces, no new order.
+        expectKinds([]);
+        marketOf(input, step.market, grant);
+        const [update] = updates;
+        if (
+          updates.length !== 1 ||
+          update === undefined ||
+          !same(update.key, input.replacesOrderKey)
+        ) {
+          throw new SignRefusal(
+            `it moves ${updates.length === 1 ? `order ${update?.key}` : `${updates.length} orders`}, not order ${input.replacesOrderKey} it replaces`,
+          );
+        }
+        if (update.sizeDeltaUsd > asked) {
+          throw new SignRefusal(
+            `its size is ${usd(update.sizeDeltaUsd)}, more than the ${usd(asked)} asked`,
+          );
+        }
+        if (!triggerMatches(update.triggerPrice, input.triggerPriceUsd, step.market)) {
+          throw new SignRefusal(`its trigger is not the ${input.triggerPriceUsd} asked`);
+        }
+        return;
+      }
+      noUpdates();
       expectKinds([
         input.orderType === 'limit' ? ORDER_TYPES.LimitIncrease : ORDER_TYPES.StopIncrease,
       ]);
       inMarket(input);
       const order = orders[0] as Order;
-      const asked = sizeAsked(input);
       if (order.sizeDeltaUsd > asked) {
         throw new SignRefusal(
           `its size is ${usd(order.sizeDeltaUsd)}, more than the ${usd(asked)} asked`,
         );
       }
       checkTrigger(order, input.triggerPriceUsd, step.market);
-      checkReplaced(cancels, input.replacesOrderKey);
       return;
     }
     case 'cancel_order':
+      noUpdates();
       expectKinds([]);
       if (cancels.length !== 1 || !same(cancels[0] ?? '', request.input.orderKey)) {
         throw new SignRefusal(
@@ -473,6 +597,7 @@ function checkOrders(
       }
       return;
     case 'claim_funding':
+      noUpdates();
       expectKinds([]);
       return;
   }
@@ -483,43 +608,36 @@ function checkOrders(
  * for an index token of d decimals, which only the API's catalog knows, so the
  * step states d (ticket 19). One unit of slack for the division's rounding.
  */
+function triggerMatches(
+  triggerPrice: bigint,
+  asked: string,
+  market: AgentOperationMarket | null,
+): boolean {
+  const decimals = market?.indexTokenDecimals;
+  if (decimals === undefined) {
+    throw new SignRefusal("the API did not say the decimals of the market's index token");
+  }
+  const want = parseUnits(asked, 30) / 10n ** BigInt(decimals);
+  const diff = triggerPrice > want ? triggerPrice - want : want - triggerPrice;
+  return diff <= 1n;
+}
+
 function checkTrigger(
   order: Order,
   asked: string,
   market: AgentOperationMarket | null,
   what = 'its trigger',
 ): void {
-  const decimals = market?.indexTokenDecimals;
-  if (decimals === undefined) {
-    throw new SignRefusal("the API did not say the decimals of the market's index token");
-  }
-  const scale = 10n ** BigInt(decimals);
-  const want = parseUnits(asked, 30) / scale;
-  const diff = order.triggerPrice > want ? order.triggerPrice - want : want - order.triggerPrice;
-  if (diff > 1n) {
+  if (!triggerMatches(order.triggerPrice, asked, market)) {
+    const scale = 10n ** BigInt(market?.indexTokenDecimals ?? 0);
+    const want = parseUnits(asked, 30) / scale;
     throw new SignRefusal(
       `${what} is ${usd(order.triggerPrice * scale)}, not the ${usd(want * scale)} asked`,
     );
   }
 }
 
-/** A limit or stop order cancels nothing, or, to move one, exactly the order
- *  it replaces. */
-function checkReplaced(cancels: readonly Hex[], replaced: string | undefined): void {
-  const what =
-    cancels.length === 0
-      ? 'no order'
-      : cancels.length === 1
-        ? `order ${cancels[0]}`
-        : `${cancels.length} orders`;
-  if (replaced === undefined) {
-    if (cancels.length > 0) {
-      throw new SignRefusal(`it cancels ${what}, and no order was asked to be replaced`);
-    }
-  } else if (cancels.length !== 1 || !same(cancels[0] ?? '', replaced)) {
-    throw new SignRefusal(`it cancels ${what}, not order ${replaced} it replaces`);
-  }
-}
+const countOf = (n: number, noun: string) => (n === 1 ? `an ${noun}` : `${n} ${noun}s`);
 
 const MARGIN_WITHDRAWAL = 'Margin withdrawal';
 const PENDING_INCREASE_ORDERS = 'Pending limit and stop orders';
@@ -671,6 +789,7 @@ export function checkStepToSign(input: {
   const tool = TOOL_WORDS[request.action];
   const orders: Order[] = [];
   const cancels: Hex[] = [];
+  const updates: Update[] = [];
   let wraps = 0;
   for (const call of callsOf(userOp.callData as Hex)) {
     const selector = call.data.slice(0, 10);
@@ -708,9 +827,10 @@ export function checkStepToSign(input: {
         decoded(() => decodeFunctionData({ abi: CANCEL_ORDER_ABI, data: call.data }).args[0]),
       );
     }
+    if (leg === 'gmx-update-order') updates.push(updateOf(call.data));
   }
   if (wraps > 1) throw new SignRefusal(`it wraps ETH ${wraps} times: at most once per operation`);
-  checkOrders(request, orders, cancels, step, grant);
+  checkOrders(request, orders, cancels, updates, step, grant);
   checkOrdersV5(request, orders, grant, contracts);
   return hash;
 }

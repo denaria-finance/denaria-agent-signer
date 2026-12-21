@@ -1,11 +1,11 @@
 {
   "package": "@denaria/agent-signer",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "bundle": "apps/agent-signer/dist/denaria-agent-signer.mjs",
-  "sha256": "557bd8a69f4a220320fde5579b1ce1b8c18b6e9d13fa8bb9ed5bb6194d8af6bc",
+  "sha256": "4468ad300c754f72145263d66e3636b10289540768e49a7716286185774fa961",
   "repository": "denaria-finance/denaria-agent-signer",
   "source": {
     "repository": "denaria-finance/denaria-monorepo",
-    "commit": "027363f9abe8a821912efcfe97a1caecb04bc2a7"
+    "commit": "36e556257934dfc852fbf59079f034ce5728bfb9"
   }
 }
